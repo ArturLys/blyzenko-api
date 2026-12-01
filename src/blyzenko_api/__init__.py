@@ -2,6 +2,7 @@
 
 from .client import (
     DEFAULT_BASE_URL,
+    DEFAULT_CANCEL_REASON_ID,
     DEFAULT_GUEST_TOKEN,
     AsyncBlyzenkoClient,
     BlyzenkoClient,
@@ -33,6 +34,7 @@ __all__ = [
     "CartCalcItem",
     "CategoryNode",
     "DEFAULT_BASE_URL",
+    "DEFAULT_CANCEL_REASON_ID",
     "DEFAULT_GUEST_TOKEN",
     "Discount",
     "FamilyNode",

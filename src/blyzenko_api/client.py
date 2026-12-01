@@ -30,6 +30,7 @@ DEFAULT_APP_HEADERS = {
     "Accept": "application/json",
     "User-Agent": "okhttp/4.12.0",
 }
+DEFAULT_CANCEL_REASON_ID = "01a1818f-dc8a-72ab-acbd-9d0c7ed9bdbc"
 
 
 class _BlyzenkoBase:
@@ -288,6 +289,121 @@ class _BlyzenkoBase:
             "bonusesToWriteOff": bonuses_to_write_off,
             "products": norm_items,
         }
+
+    @staticmethod
+    def build_order_payload(
+        items: list[tuple[Product, float | int]],
+        *,
+        store_id: str,
+        calc_response: dict[str, Any] | None = None,
+        global_settings: dict[str, Any] | None = None,
+        delivery: str = "self",
+        payment: str = "cash",
+        no_products: str = "offer",
+        no_feedback: str = "cancel",
+        bonuses_to_write_off: float | int = 0,
+        comment: str = "",
+        courier_comment: str | None = None,
+        is_include_package: bool = True,
+        address: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build exact React Native app POST /orders payload for Blyzenko."""
+        if not items:
+            raise ValueError("Cannot build Blyzenko order payload from an empty basket.")
+        if delivery not in ("self", "in-market", "courier"):
+            raise ValueError(f"Unsupported delivery={delivery!r}. Expected 'self', 'in-market', or 'courier'.")
+        if payment not in ("cash", "card"):
+            raise ValueError(f"Unsupported payment={payment!r}. Expected 'cash' or 'card'.")
+        if delivery == "courier" and payment == "cash":
+            raise ValueError("Cash payment ('cash') is only available for pickup/in-market, not courier delivery.")
+        if no_products not in ("phone", "offer", "skip"):
+            raise ValueError(f"Unsupported no_products={no_products!r}. Expected 'phone', 'offer', or 'skip'.")
+        if no_feedback not in ("cancel", "relative"):
+            raise ValueError(f"Unsupported no_feedback={no_feedback!r}. Expected 'cancel' or 'relative'.")
+
+        order_products: list[dict[str, Any]] = []
+        calc_items: list[dict[str, Any]] = []
+        total_weight = 0.0
+        products_total = 0.0
+
+        for prod, qty in items:
+            q = float(qty)
+            if q <= 0:
+                raise ValueError(f"Quantity must be positive for {prod.productId} (got {qty!r}).")
+            unit_price = prod.price if prod.price is not None else (prod.effective_price or 0.0)
+            unit_price_f = round(float(unit_price), 4)
+            unit_weight = prod.effective_weight
+            line_sum = round(unit_price_f * q, 2)
+            line_weight = round(unit_weight * q, 6)
+            total_weight += line_weight
+            products_total += line_sum
+            order_products.append(
+                {
+                    "product": prod.store_mongo_id,
+                    "productId": prod.productId,
+                    "quantity": qty,
+                    "name": prod.name,
+                    "measurementUnit": prod.measurementUnit,
+                    "pickQuantity": qty,
+                    "totalWeight": line_weight,
+                    "weight": unit_weight,
+                    "sum": line_sum,
+                    "price": unit_price_f,
+                }
+            )
+            calc_items.append(
+                CartCalcItem(
+                    productId=prod.productId,
+                    quantity=qty,
+                    cashDeskId=prod.cashDeskId,
+                    price=unit_price_f,
+                    cashdeskDiscount=0,
+                ).model_dump(exclude_none=True)
+            )
+
+        products_total = round(products_total, 2)
+        calc = calc_response if isinstance(calc_response, dict) else {}
+        discount = round(float(calc.get("DiscountAmount") or 0) / 100.0, 2)
+        bonuses_discount = round(max(0.0, float(calc.get("BonusesPaidAmount") or 0)) / 100.0, 2)
+        bonuses_accrued = round(float(calc.get("BonusesAccrued") or 0) / 100.0, 2)
+
+        gs = global_settings if isinstance(global_settings, dict) else {}
+        packaging = round(float(gs.get("packingPrice") or 0), 2)
+        delivery_fee = round(float(gs.get("deliveryPrice") or 0), 2) if delivery == "courier" else 0.0
+        total = round(max(0.0, products_total + packaging + delivery_fee - discount - bonuses_discount), 2)
+
+        payload: dict[str, Any] = {
+            "store": str(store_id),
+            "loyalty": {
+                "products": calc_items,
+                "bonusesToWriteOff": float(bonuses_to_write_off),
+            },
+            "weight": round(total_weight, 6),
+            "comment": comment,
+            "isIncludePackage": bool(is_include_package),
+            "price": {
+                "products": products_total,
+                "discount": discount,
+                "bonusesDiscount": bonuses_discount,
+                "total": total,
+                "delivery": delivery_fee,
+                "packaging": packaging,
+                "odd": 0,
+                "bonuses": bonuses_accrued,
+            },
+            "products": order_products,
+            "actions": {
+                "payment": payment,
+                "noFeedback": no_feedback,
+                "noProducts": no_products,
+                "delivery": delivery,
+            },
+        }
+        if delivery == "courier" and courier_comment and courier_comment.strip():
+            payload["courierComment"] = courier_comment.strip()
+        if delivery == "courier" and isinstance(address, dict):
+            payload.update(address)
+        return payload
 
 
 class AsyncBlyzenkoClient(_BlyzenkoBase):
@@ -581,6 +697,15 @@ class AsyncBlyzenkoClient(_BlyzenkoBase):
         """Fetch digital receipt for an order."""
         return await self._request("GET", f"/orders/{order_id}/receipt", require_auth=True)
 
+    async def get_global_settings(self) -> Any:
+        """Fetch live global operating settings, delivery discounts, status timings, and pickup wait limits."""
+        return await self._request("GET", "/settings/global", require_auth=True)
+
+    async def get_cancel_reasons(self) -> list[dict[str, Any]]:
+        """Fetch valid client cancellation reasons via GET /orders/cancel-reasons."""
+        raw = await self._request("GET", "/orders/cancel-reasons", require_auth=True)
+        return list(raw) if isinstance(raw, list) else []
+
     async def create_order(
         self,
         order_payload: dict[str, Any],
@@ -594,6 +719,25 @@ class AsyncBlyzenkoClient(_BlyzenkoBase):
                 "Use calculate_order() for a safe price preview."
             )
         return await self._request("POST", "/orders", require_auth=True, json_body=order_payload)
+
+    async def cancel_order(
+        self,
+        order_id: str,
+        *,
+        cancel_reason: str | None = None,
+        comment: str = "",
+        confirm_cancel: bool = False,
+    ) -> Any:
+        """Cancel an active Blyzenko order ONLY when confirm_cancel=True is passed explicitly."""
+        if not confirm_cancel:
+            raise ValueError("Refusing to cancel a Blyzenko order without confirm_cancel=True.")
+        reason_id = (cancel_reason or "").strip() or DEFAULT_CANCEL_REASON_ID
+        return await self._request(
+            "POST",
+            f"/orders/{order_id}/cancel",
+            require_auth=True,
+            json_body={"cancelReason": reason_id, "comment": comment.strip()},
+        )
 
 
 class BlyzenkoClient(_BlyzenkoBase):
@@ -849,3 +993,53 @@ class BlyzenkoClient(_BlyzenkoBase):
     def get_order_receipt(self, order_id: str) -> Any:
         """Fetch digital receipt for an order."""
         return self._request("GET", f"/orders/{order_id}/receipt", require_auth=True)
+
+    def cancel_calculate(self) -> Any:
+        """Cancel active order bonus/calculation reservation."""
+        return self._request("POST", "/orders/calculate/cancel", require_auth=True, json_body={})
+
+    def get_order(self, order_id: str) -> Any:
+        """Fetch details for one order."""
+        return self._request("GET", f"/orders/{order_id}", require_auth=True)
+
+    def get_global_settings(self) -> Any:
+        """Fetch live global operating settings, delivery discounts, status timings, and pickup wait limits."""
+        return self._request("GET", "/settings/global", require_auth=True)
+
+    def get_cancel_reasons(self) -> list[dict[str, Any]]:
+        """Fetch valid client cancellation reasons via GET /orders/cancel-reasons."""
+        raw = self._request("GET", "/orders/cancel-reasons", require_auth=True)
+        return list(raw) if isinstance(raw, list) else []
+
+    def create_order(
+        self,
+        order_payload: dict[str, Any],
+        *,
+        confirm_purchase: bool = False,
+    ) -> Any:
+        """Submit a real order ONLY when confirm_purchase=True is explicitly passed."""
+        if not confirm_purchase:
+            raise ValueError(
+                "Refusing to submit a live order without confirm_purchase=True. "
+                "Use calculate_order() for a safe price preview."
+            )
+        return self._request("POST", "/orders", require_auth=True, json_body=order_payload)
+
+    def cancel_order(
+        self,
+        order_id: str,
+        *,
+        cancel_reason: str | None = None,
+        comment: str = "",
+        confirm_cancel: bool = False,
+    ) -> Any:
+        """Cancel an active Blyzenko order ONLY when confirm_cancel=True is passed explicitly."""
+        if not confirm_cancel:
+            raise ValueError("Refusing to cancel a Blyzenko order without confirm_cancel=True.")
+        reason_id = (cancel_reason or "").strip() or DEFAULT_CANCEL_REASON_ID
+        return self._request(
+            "POST",
+            f"/orders/{order_id}/cancel",
+            require_auth=True,
+            json_body={"cancelReason": reason_id, "comment": comment.strip()},
+        )

@@ -71,6 +71,21 @@ class Product(_LooseModel):
         return (self.measurementUnit or "").strip().lower() in ("кг", "kg")
 
     @property
+    def store_mongo_id(self) -> str:
+        """Return store catalog Mongo _id needed when submitting POST /orders."""
+        extra_id = (self.model_extra or {}).get("_id")
+        return str(extra_id) if extra_id else self.productId
+
+    @property
+    def effective_weight(self) -> float:
+        """Return unit weight in kg for order payload calculations."""
+        val = self.weight if self.weight is not None else self.weightNetto
+        try:
+            return max(0.0, float(val)) if val is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    @property
     def step_kg(self) -> float:
         """Return minimum/order step weight in kg for weighted items."""
         val = self.multiplicityDelivery or self.weightNetto or self.weight or 1

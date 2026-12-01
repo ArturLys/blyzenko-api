@@ -10,9 +10,9 @@ Unofficial Python client, CLI, and bare-bones HTML browser for **Blyzenko** (`de
 - **Public catalog & promotions** via guest token (`GET /stores/guest-catalog-v2`), merged cleanly with store pricing and stock (`~3,800` SKUs).
 - **SMS OTP authentication** (`POST /auth/confirm` + integer OTP check at `/auth/login-transition`) with local session persistence at `~/.config/blyzenko/session.json`.
 - **Store discovery & pickup/delivery stores** (`/stores`, `/stores/radius`, `/stores/self/available`, `/stores/{_id}/catalog`).
-- **Basket price & bonus preview** (`POST /orders/calculate` + `/orders/calculate/cancel`) and **order history** (`/users/{id}/orders`).
+- **Basket calculation, order details & global timings** (`POST /orders/calculate`, `POST /orders/calculate/cancel`, `GET /settings/global`, `/users/{id}/orders`, `GET /orders/{id}`, `GET /orders/cancel-reasons`).
 - **Low-memory HTML & Markdown rendering**, including a tiny local HTTP browser (`blyzenko serve`).
-- **Live checkout safety**: final order submission (`POST /orders`) is disabled by default unless `confirm_purchase=True` is explicitly passed in Python; CLI commands never submit orders.
+- **Live checkout & cancel safety**: `build_order_payload(...)` mirrors the mobile app's exact `POST /orders` payload (supporting self-pickup with cash-on-counter `payment="cash"`), while `create_order(..., confirm_purchase=True)` and `cancel_order(..., confirm_cancel=True)` require explicit confirmation flags and are never exposed in CLI commands.
 
 ## Installation
 

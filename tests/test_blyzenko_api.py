@@ -216,3 +216,63 @@ def test_live_guest_catalog_and_low_memory(tmp_path: Path) -> None:
         assert len(promos) > 0
         rss_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
         assert rss_mb < 160, f"Unexpectedly high RSS memory: {rss_mb:.1f} MB"
+
+
+def test_build_order_payload_and_sync_guards(tmp_path: Path) -> None:
+    from blyzenko_api import Discount, Product
+
+    store = SessionStore(tmp_path / "sync_order.json")
+    client = BlyzenkoClient(session_store=store, token="tok")
+    prod = Product(
+        productId="101",
+        cashDeskId=1001,
+        name="Молоко Галичина 2.5% 900г",
+        measurementUnit="шт",
+        weight=0.9,
+        price=39.9,
+        _id="mongo-item-id-1",
+        discount=Discount(amount=39.9, percent=20.0),
+    )
+    assert prod.store_mongo_id == "mongo-item-id-1"
+    calc_resp = {"DiscountAmount": 500, "BonusesPaidAmount": 200, "BonusesAccrued": 150}
+    payload = client.build_order_payload(
+        [(prod, 2)],
+        store_id="store-mongo-37",
+        calc_response=calc_resp,
+        global_settings={"packingPrice": 0, "deliveryPrice": 55},
+        delivery="self",
+        payment="cash",
+        no_products="offer",
+        no_feedback="cancel",
+        comment="Зателефонувати тільки при відміні",
+        is_include_package=True,
+    )
+    assert payload["store"] == "store-mongo-37"
+    assert payload["actions"] == {
+        "payment": "cash",
+        "noFeedback": "cancel",
+        "noProducts": "offer",
+        "delivery": "self",
+    }
+    assert payload["price"] == {
+        "products": 79.8,
+        "discount": 5.0,
+        "bonusesDiscount": 2.0,
+        "total": 72.8,
+        "delivery": 0.0,
+        "packaging": 0.0,
+        "odd": 0,
+        "bonuses": 1.5,
+    }
+    assert payload["products"][0]["product"] == "mongo-item-id-1"
+    assert payload["products"][0]["sum"] == 79.8
+    assert payload["weight"] == 1.8
+
+    with pytest.raises(ValueError, match="Cash payment"):
+        client.build_order_payload([(prod, 1)], store_id="s", delivery="courier", payment="cash")
+
+    with pytest.raises(ValueError, match="confirm_purchase=True"):
+        client.create_order(payload)
+
+    with pytest.raises(ValueError, match="confirm_cancel=True"):
+        client.cancel_order("order-123")
