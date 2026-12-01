@@ -38,9 +38,11 @@ def _fmt_price(p: Product) -> str:
     eff = p.effective_price
     if eff is None:
         return "—"
-    if p.discount_percent > 0 and p.regularPrice:
-        return f"{eff:.2f} UAH (was {p.regularPrice:.2f}, -{p.discount_percent:.0f}%)"
-    return f"{eff:.2f} UAH"
+    reg = p.regular_step_price
+    kg_note = f" [{p.price_per_kg:.2f}/kg]" if p.price_per_kg is not None else ""
+    if p.discount_percent > 0 and reg:
+        return f"{eff:.2f} UAH{kg_note} (was {reg:.2f}, -{p.discount_percent:.0f}%)"
+    return f"{eff:.2f} UAH{kg_note}"
 
 
 def products_to_markdown(products: list[Product], *, header: str = "") -> str:

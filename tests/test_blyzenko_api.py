@@ -97,6 +97,25 @@ def test_normalize_phone_variants() -> None:
         normalize_phone("12345")
 
 
+def test_weighted_product_pricing() -> None:
+    from blyzenko_api import Discount, Product
+
+    fillet = Product(
+        productId="w1",
+        name="Філе Куряче ваг ~500г",
+        measurementUnit="кг",
+        multiplicityDelivery=0.5,
+        weightNetto=0.5,
+        price=137.495,
+        regularPrice=34.499,
+        discount=Discount(amount=27.499, amountPerKg=274.99, percent=20.29),
+    )
+    assert fillet.effective_price == 137.5
+    assert fillet.price_per_kg == 274.99
+    assert fillet.regular_step_price == 172.5
+    assert fillet.discount_percent == 20.29
+
+
 def test_catalog_merge_search_barcode_and_render(tmp_path: Path) -> None:
     store = SessionStore(tmp_path / "sess.json")
     client = BlyzenkoClient(session_store=store)

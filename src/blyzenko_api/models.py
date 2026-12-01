@@ -17,6 +17,7 @@ class Discount(_LooseModel):
     """Promotional discount attached to a store-catalog product."""
 
     amount: float | None = None
+    amountPerKg: float | None = None
     percent: float | None = None
     start: str | None = None
     end: str | None = None
@@ -65,21 +66,64 @@ class Product(_LooseModel):
     alcoholPercent: float | None = None
 
     @property
+    def is_weighted(self) -> bool:
+        """Return True if product is sold by weight (measurementUnit == 'кг')."""
+        return (self.measurementUnit or "").strip().lower() in ("кг", "kg")
+
+    @property
+    def step_kg(self) -> float:
+        """Return minimum/order step weight in kg for weighted items."""
+        val = self.multiplicityDelivery or self.weightNetto or self.weight or 1
+        try:
+            f = float(val)
+            return f if f > 0 else 1.0
+        except (TypeError, ValueError):
+            return 1.0
+
+    @property
     def effective_price(self) -> float | None:
-        """Return current discounted or regular selling price."""
-        if self.discount and self.discount.amount is not None:
-            return float(self.discount.amount)
+        """Return current selling price per step (or unit for piece items)."""
         if self.price is not None:
-            return float(self.price)
-        return self.regularPrice
+            return round(float(self.price), 2)
+        if self.discount:
+            if self.is_weighted and self.discount.amountPerKg is not None:
+                return round(float(self.discount.amountPerKg) * self.step_kg, 2)
+            if self.discount.amount is not None:
+                return round(float(self.discount.amount), 2)
+        return self.regular_step_price
+
+    @property
+    def regular_step_price(self) -> float | None:
+        """Return regular (pre-discount) price per step, scaling weighted 100g prices properly."""
+        if self.regularPrice is None:
+            return None
+        reg = float(self.regularPrice)
+        if self.is_weighted:
+            return round(reg * 10.0 * self.step_kg, 2)
+        return round(reg, 2)
+
+    @property
+    def price_per_kg(self) -> float | None:
+        """Return price per 1 kg for weighted (measurementUnit == 'кг') items."""
+        if not self.is_weighted:
+            return None
+        if self.discount and self.discount.amountPerKg is not None:
+            return round(float(self.discount.amountPerKg), 2)
+        if self.price is not None:
+            return round(float(self.price) / self.step_kg, 2)
+        if self.regularPrice is not None:
+            return round(float(self.regularPrice) * 10.0, 2)
+        return None
 
     @property
     def discount_percent(self) -> float:
-        """Compute discount percentage from discount object or price delta."""
+        """Compute discount percentage from discount object or step price delta."""
         if self.discount and self.discount.percent is not None:
             return float(self.discount.percent)
-        if self.regularPrice and self.price and self.regularPrice > self.price:
-            return round((1.0 - self.price / self.regularPrice) * 100.0, 1)
+        reg = self.regular_step_price
+        eff = self.effective_price
+        if reg and eff and reg > eff:
+            return round((1.0 - eff / reg) * 100.0, 1)
         return 0.0
 
 
